@@ -57,7 +57,7 @@ func getEndpoint(w http.ResponseWriter, r *http.Request) {
 	identifier := r.PathValue("identifier")
 	log.Printf("GET %s from %s", r.URL, r.RemoteAddr)
 	if identifier == "" {
-		log.Printf("missing endpoint identifier in %s: %v", r.URL)
+		log.Printf("missing endpoint identifier in %s", r.URL)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
