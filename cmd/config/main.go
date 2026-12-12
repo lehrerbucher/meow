@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/patrickbucher/meow"
+	"github.com/lehrerbucher/meow"
 )
 
 // Config maps the identifiers to endpoints.
