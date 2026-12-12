@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/csv"
 	"encoding/json"
 	"flag"
@@ -10,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"regexp"
 	"strconv"
 	"sync"
 
@@ -38,33 +36,28 @@ func main() {
 
 	cfg.config = mustReadConfig(*file)
 
-	http.HandleFunc("/endpoints/", func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			getEndpoint(w, r)
-		case http.MethodPost:
-			postEndpoint(w, r, *file)
-		// TODO: support http.MethodDelete to delete endpoints
-		default:
-			log.Printf("request from %s rejected: method %s not allowed",
-				r.RemoteAddr, r.Method)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-		}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /endpoints/{identifier}", func(w http.ResponseWriter, r *http.Request) {
+		getEndpoint(w, r)
 	})
-	http.HandleFunc("/endpoints", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /endpoints", func(w http.ResponseWriter, r *http.Request) {
 		getEndpoints(w, r)
 	})
+	mux.HandleFunc("PUT /endpoints/{identifier}", func(w http.ResponseWriter, r *http.Request) {
+		putEndpoint(w, r, *file)
+	})
+	// TODO: support DELETE /endpoints/{identifier} to delete endpoints
 
 	listenTo := fmt.Sprintf("%s:%d", *addr, *port)
 	log.Printf("listen to %s", listenTo)
-	http.ListenAndServe(listenTo, nil)
+	http.ListenAndServe(listenTo, mux)
 }
 
 func getEndpoint(w http.ResponseWriter, r *http.Request) {
+	identifier := r.PathValue("identifier")
 	log.Printf("GET %s from %s", r.URL, r.RemoteAddr)
-	identifier, err := extractEndpointIdentifier(r.URL.String())
-	if err != nil {
-		log.Printf("extract endpoint identifier of %s: %v", r.URL, err)
+	if identifier == "" {
+		log.Printf("missing endpoint identifier in %s: %v", r.URL)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -85,35 +78,27 @@ func getEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func postEndpoint(w http.ResponseWriter, r *http.Request, file string) {
-	log.Printf("POST %s from %s", r.URL, r.RemoteAddr)
-	buf := bytes.NewBufferString("")
-	io.Copy(buf, r.Body)
+func putEndpoint(w http.ResponseWriter, r *http.Request, file string) {
+	identifier := r.PathValue("identifier")
+	log.Printf("PUT %s from %s", r.URL, r.RemoteAddr)
+	buf, err := io.ReadAll(r.Body)
 	defer r.Body.Close()
-	endpoint, err := meow.EndpointFromJSON(buf.String())
+	endpoint, err := meow.EndpointFromJSON(string(buf))
 	if err != nil {
 		log.Printf("parse JSON body: %v", err)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	if identifier != endpoint.Identifier {
+		log.Printf(`path identifier "%s" does not match endpoint identifier "%s"`, identifier, endpoint.Identifier)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
 	cfg.mu.RLock()
-	_, exists := cfg.config[endpoint.Identifier]
+	_, exists := cfg.config[identifier]
 	cfg.mu.RUnlock()
 	var status int
 	if exists {
-		// updating existing endpoint
-		identifierPathParam, err := extractEndpointIdentifier(r.URL.String())
-		if err != nil {
-			log.Printf("extract endpoint identifier of %s: %v", r.URL, err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if identifierPathParam != endpoint.Identifier {
-			log.Printf("identifier mismatch: (ressource: %s, body: %s)",
-				identifierPathParam, endpoint.Identifier)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
 		status = http.StatusNoContent
 	} else {
 		status = http.StatusCreated
@@ -156,25 +141,11 @@ func getEndpoints(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
-const endpointIdentifierPatternRaw = "^/endpoints/([a-z][-a-z0-9]+)$"
-
-var endpointIdentifierPattern = regexp.MustCompile(endpointIdentifierPatternRaw)
-
-func extractEndpointIdentifier(endpoint string) (string, error) {
-	matches := endpointIdentifierPattern.FindStringSubmatch(endpoint)
-	if len(matches) == 0 {
-		return "", fmt.Errorf(`endpoint "%s" does not match pattern "%s"`,
-			endpoint, endpointIdentifierPatternRaw)
-	}
-	return matches[1], nil
-}
-
 func writeConfig(config Config, configPath string) error {
 	file, err := os.Create(configPath)
 	if err != nil {
 		return fmt.Errorf(`open "%s" for write: %v`, configPath, err)
 	}
-
 	writer := csv.NewWriter(file)
 	defer file.Close()
 	for _, endpoint := range config {
